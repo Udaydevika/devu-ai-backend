@@ -2,6 +2,7 @@ import {
   extractTextFromFile,
   summarizeDocument,
 } from "../services/documentService.js";
+import { indexDocument } from "../services/documentIndexer.service.js";
 
 /**
  * ==========================================
@@ -30,6 +31,36 @@ export const handleDocumentUpload = async (req, res) => {
   file.buffer,
   file.mimetype
 );
+
+// ===============================
+// 🔥 INDEX DOCUMENT FOR RAG
+// ===============================
+
+const userId = req.userId || req.body.userId;
+
+if (userId) {
+  try {
+
+    await indexDocument({
+      userId,
+      fileName: file.originalname,
+      text,
+    });
+
+    console.log(
+      "✅ Document indexed:",
+      file.originalname
+    );
+
+  } catch (err) {
+
+    console.error(
+      "DOCUMENT INDEX ERROR:",
+      err.message
+    );
+
+  }
+}
 
     if (!text || text.trim().length === 0) {
       return res.status(400).json({

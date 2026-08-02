@@ -73,5 +73,8 @@ ASSISTANT:
     }
   }
 
-  return streamTokens();
+  return {
+  stream: streamTokens(),
+  usedModel: "huggingface",
+};
 }

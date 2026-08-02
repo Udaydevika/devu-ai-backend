@@ -1,7 +1,21 @@
 // src/controllers/chat.stream.controller.js
 import fs from "fs";
-import { getAIStream } from "../services/aiRouter.service.js";
 
+import {
+  getChatSummary,
+  saveChatSummary,
+} from "../services/chatSummary.service.js";
+
+import {
+  generateSummary,
+  updateSummary,
+} from "../services/summaryGenerator.service.js";
+import { indexDocument } from "../services/documentIndexer.service.js";
+import { extractAndStoreMemory } from "../services/memoryExtractor.js";
+import { getUserMemory } from "../services/memory.service.js";
+import { buildMemorySystemPrompt } from "../utils/memoryPrompt.js";
+import { getAIStream } from "../services/aiRouter.service.js";
+import { decideTool } from "../services/toolPlanner.service.js";
 import { detectTool } from "../ai/toolRouter.js";
 
 import { handleFile } from "../ai/tools/file.tool.js";
@@ -265,6 +279,10 @@ clearInterval(ping);
       const prompt =
         getLastText(messages);
 
+        const userId = req.userId;
+const isTemporaryChat =
+  req.isTemporaryChat === true;
+
       // ======================================
       // FILES
       // ======================================
@@ -383,20 +401,66 @@ clearInterval(ping);
   );
 }
 
-      // ======================================
-      // DETECT TOOL
-      // ======================================
+// ======================================
+// MEMORY EXTRACTION
+// ======================================
 
-     const tool =
-  detectTool(
-    prompt || "",
-    files || []
-  ) || "groq_chat";
+if (
+  userId &&
+  !isTemporaryChat &&
+  prompt
+) {
+  extractAndStoreMemory({
+    userId,
+    message: prompt,
+  }).catch(console.error);
+}
 
-      console.log(
-        "🧠 TOOL:",
-        tool
+// ======================================
+// LOAD RELEVANT MEMORY
+// ======================================
+
+let memoryPrompt = null;
+
+if (
+  userId &&
+  !isTemporaryChat
+) {
+  try {
+    const memories =
+  await getUserMemory(
+    userId,
+    15,
+    prompt
+  );
+
+    memoryPrompt =
+      buildMemorySystemPrompt(
+        memories
       );
+  } catch (err) {
+    console.error(
+      "Memory Load Error:",
+      err
+    );
+  }
+}
+      
+
+    // ======================================
+// 🧠 AI TOOL PLANNER
+// ======================================
+
+const plan = await decideTool({
+  prompt: prompt || "",
+  files: files || [],
+});
+
+const tool = plan.tool || "groq_chat";
+
+console.log("🧠 TOOL:", tool);
+console.log("🎯 CONFIDENCE:", plan.confidence);
+console.log("💬 REASON:", plan.reason);
 
       console.log(
   "📂 FILES:",
@@ -1079,14 +1143,38 @@ else if (
       !out ||
       !out.text
     ) {
-
       send(
         res,
         "text",
         "⚠️ Failed to read PDF."
       );
-
     } else {
+      // 🔥 INDEX DOCUMENT
+      if (
+        userId &&
+        out?.text
+      ) {
+        try {
+          await indexDocument({
+            userId,
+            fileName:
+              out.fileName ||
+              file.originalname,
+            text:
+              out.text,
+          });
+
+          console.log(
+            "📚 Indexed:",
+            file.originalname
+          );
+        } catch (err) {
+          console.error(
+            "INDEX ERROR:",
+            err.message
+          );
+        }
+      }
 
       // =============================
       // SUCCESS
@@ -1095,8 +1183,7 @@ else if (
       send(
         res,
         "text",
-
-`📄 ${
+        `📄 ${
   out.fileName ||
   "Document"
 }
@@ -1234,12 +1321,42 @@ ${out.text}`
       // 💬 NORMAL AI CHAT
       // ======================================
   
-    const aiResult =
+   const summary =
+  userId && !isTemporaryChat
+    ? await getChatSummary(userId)
+    : "";
+
+const summaryPrompt =
+  summary
+    ? {
+        role: "system",
+        content:
+          "Conversation summary:\n\n" +
+          summary,
+      }
+    : null;
+
+const finalMessages = [
+
+  ...(summaryPrompt
+      ? [summaryPrompt]
+      : []),
+
+  ...(memoryPrompt
+      ? [memoryPrompt]
+      : []),
+
+  ...(
+    Array.isArray(messages)
+      ? messages
+      : []
+  ),
+];
+
+const aiResult =
 await getAIStream(
-tool,
-Array.isArray(messages)
-? messages
-: []
+  tool,
+  finalMessages
 );
 
 console.log(
@@ -1483,6 +1600,64 @@ if (!hasResponse) {
 console.log(
 "✅ Stream completed"
 );
+
+if (
+  userId &&
+  !isTemporaryChat &&
+  messages.length >= 30
+) {
+  try {
+
+    const existingSummary =
+      await getChatSummary(userId);
+
+    let summary = "";
+
+    if (!existingSummary) {
+
+      summary =
+        await generateSummary([
+          ...messages,
+          {
+            role: "assistant",
+            content: fullResponse,
+          },
+        ]);
+
+    } else {
+
+      summary =
+        await updateSummary({
+
+          oldSummary: existingSummary,
+
+          newMessages: [
+            ...messages.slice(-20),
+            {
+              role: "assistant",
+              content: fullResponse,
+            },
+          ],
+
+        });
+
+    }
+
+    await saveChatSummary(
+      userId,
+      summary,
+      messages.length
+    );
+
+  } catch (err) {
+
+    console.error(
+      "SUMMARY ERROR:",
+      err
+    );
+
+  }
+}
 
 
 return done(

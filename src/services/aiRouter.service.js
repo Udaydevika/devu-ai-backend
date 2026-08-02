@@ -4,6 +4,7 @@ import { streamGroq } from "./groq.service.js";
 import { streamGemini } from "./gemini.service.js";
 import { streamOpenRouter } from "./openrouter.service.js";
 import { streamHuggingFace } from "./huggingface.service.js";
+import { selectModel } from "./modelRouter.service.js";
 
 export async function getAIStream(
 tool,
@@ -13,18 +14,23 @@ extra = {}
 
 try {
 
-switch (tool) {
+  const route = selectModel({
+  tool,
+  prompt: messages.at(-1)?.content || "",
+  files: extra.files || [],
+});
+
+console.log("🧠 MODEL ROUTER:", route);
+
+switch (route.provider) {
 
   // =====================================
   // ⚡ NORMAL CHAT → GROQ
   // =====================================
 
-  case "groq_chat":
-  case "chat":
+  case "groq":
 
-    return await streamGroq(
-      messages
-    );
+  return await streamGroq(messages);
 
   // =====================================
   // 💻 CODING → GPT-4o-mini
@@ -42,12 +48,7 @@ switch (tool) {
   // 👁️ VISION / OCR → GEMINI
   // =====================================
 
-  case "vision":
-case "ocr": {
-
-  // ====================================
-  // GEMINI PRIMARY
-  // ====================================
+ case "gemini": {
 
   try {
 
@@ -59,80 +60,51 @@ case "ocr": {
 
   } catch (err) {
 
-  console.error(
-    "❌ GEMINI VISION FAILED:",
-    err?.message || err
-  );
+    console.error(
+      "❌ GEMINI FAILED:",
+      err?.message || err
+    );
 
-  console.log(
-    "🔄 FALLBACK TO GPT4o"
-  );
+    console.log(
+      "🔄 FALLBACK TO GPT-4o Mini"
+    );
 
-  return await streamOpenRouter(
-    messages,
-    [],
-    "openai/gpt-4o-mini"
-  );
+    return await streamOpenRouter(
+      messages,
+      [],
+      "openai/gpt-4o-mini"
+    );
   }
 }
   // =====================================
   // 🎨 IMAGE AI → HF
   // =====================================
 
-  case "image_generation":
-case "image_variation": {
+  case "huggingface": {
 
   async function* fakeStream() {
 
     try {
 
       const result =
-        await streamHuggingFace(
-          messages
-        );
+        await streamHuggingFace(messages);
 
-      // ==============================
-      // STRING
-      // ==============================
-
-      if (
-        typeof result ===
-        "string"
-      ) {
+      if (typeof result === "string") {
 
         yield result;
-      }
 
-      // ==============================
-      // IMAGE URL
-      // ==============================
-
-      else if (
-        result?.url
-      ) {
+      } else if (result?.url) {
 
         yield result.url;
-      }
 
-      // ==============================
-      // TEXT RESPONSE
-      // ==============================
-
-      else if (
-        result?.text
-      ) {
+      } else if (result?.text) {
 
         yield result.text;
-      }
 
-      // ==============================
-      // UNKNOWN
-      // ==============================
+      } else {
 
-      else {
+        yield "⚠️ Image AI failed.";
 
-        yield
-          "⚠️ Image AI failed.";
       }
 
     } catch (err) {
@@ -142,19 +114,20 @@ case "image_variation": {
         err
       );
 
-      yield
-        "⚠️ HuggingFace failed.";
+      yield "⚠️ HuggingFace failed.";
+
     }
+
   }
 
   return {
 
-    stream:
-      fakeStream(),
+    stream: fakeStream(),
 
-    usedModel:
-      "huggingface",
+    usedModel: "huggingface",
+
   };
+
 }
 
 case "audio":
@@ -195,7 +168,7 @@ case "audio":
 
     return await streamGroq(
       messages
-    );
+  );
 }
 
 } catch (err) {

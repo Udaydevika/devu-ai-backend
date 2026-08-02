@@ -1,4 +1,16 @@
 import fs from "fs";
+import {
+  getChatSummary,
+  saveChatSummary,
+} from "../services/chatSummary.service.js";
+import { decideTool }
+from "../services/toolPlanner.service.js";
+import { indexDocument } from "../services/documentIndexer.service.js";
+
+import {
+  generateSummary,
+  updateSummary,
+} from "../services/summaryGenerator.service.js";
 import { streamOpenRouter } from "../services/openrouter.service.js";
 import { streamGroq }
 from "../services/groq.service.js";
@@ -216,11 +228,17 @@ console.log(
     // =========================
     // TOOL DETECTION
     // =========================
-    const tool =
-  detectTool(
-    lastText,
-    files
-  );
+    const plan =
+await decideTool({
+    prompt: lastText,
+    files,
+});
+
+const tool = plan.tool;
+
+console.log("🧠 Tool:", tool);
+console.log("🎯 Confidence:", plan.confidence);
+console.log("💬 Reason:", plan.reason);
 
     console.log("🧠 TOOL:", tool);
 
@@ -523,6 +541,46 @@ text: "⚠️ No file uploaded.",
 
 const extractedText =
   fileResult?.text || "";
+
+  // ===============================
+// 🔥 SAVE TO RAG
+// ===============================
+
+if (
+  userId &&
+  extractedText
+) {
+
+  try {
+
+    await indexDocument({
+
+      userId,
+
+      fileName:
+        file.originalname,
+
+      text:
+        extractedText,
+
+    });
+
+    console.log(
+      "📚 Indexed:",
+      file.originalname
+    );
+
+  } catch (err) {
+
+    console.error(
+      "INDEX ERROR:",
+      err.message
+    );
+
+  }
+
+}
+
   if (!extractedText) {
 
   return res.json({
@@ -599,10 +657,11 @@ const extractedText =
       try {
 
         const memories =
-          await getUserMemory(
-            userId,
-            15
-          );
+  await getUserMemory(
+    userId,
+    15,
+    lastText
+  );
 
         memoryPrompt =
           buildMemorySystemPrompt(
@@ -674,13 +733,88 @@ Goal:
 Make every reply useful, smart, and premium.
 `,
 };
-    const finalMessages = [
-      systemMessage,
-      ...(memoryPrompt
-        ? [memoryPrompt]
-        : []),
-      ...messages,
-    ];
+    
+
+const summary =
+  userId && !isTemporaryChat
+    ? await getChatSummary(userId)
+    : "";
+
+const summaryPrompt =
+  summary
+    ? {
+        role: "system",
+        content:
+          "Conversation summary:\n\n" +
+          summary,
+      }
+    : null;
+
+// =============================
+// 🔥 DOCUMENT RAG
+// =============================
+
+let documentPrompt = null;
+
+if (
+  userId &&
+  !isTemporaryChat
+) {
+  try {
+
+    const {
+      getDocumentContext,
+    } = await import(
+      "../services/documentRetriever.service.js"
+    );
+
+    const context =
+      await getDocumentContext({
+        userId,
+        question: lastText,
+      });
+
+    if (context) {
+      documentPrompt = {
+        role: "system",
+        content:
+`Relevant uploaded documents:
+
+${context}
+
+Use this information only when relevant.`,
+      };
+    }
+
+  } catch (err) {
+
+    console.error(
+      "DOCUMENT RAG ERROR:",
+      err.message
+    );
+
+  }
+}
+
+const finalMessages = [
+
+  ...(summaryPrompt
+      ? [summaryPrompt]
+      : []),
+
+  ...(memoryPrompt
+      ? [memoryPrompt]
+      : []),
+
+  ...(documentPrompt
+      ? [documentPrompt]
+      : []),
+
+  ...(Array.isArray(messages)
+      ? messages
+      : []),
+];
+
     // =====================================
     // CACHE
     // =====================================
@@ -757,6 +891,64 @@ Make every reply useful, smart, and premium.
       fullResponse =
         "⚠️ AI returned empty response.";
     }
+
+   if (
+  userId &&
+  !isTemporaryChat &&
+  messages.length >= 30
+) {
+  try {
+
+    const existingSummary =
+      await getChatSummary(userId);
+
+    let summary = "";
+
+    if (!existingSummary) {
+
+      summary =
+        await generateSummary([
+          ...messages,
+          {
+            role: "assistant",
+            content: fullResponse,
+          },
+        ]);
+
+    } else {
+
+      summary =
+        await updateSummary({
+
+          oldSummary: existingSummary,
+
+          newMessages: [
+            ...messages.slice(-20),
+            {
+              role: "assistant",
+              content: fullResponse,
+            },
+          ],
+
+        });
+
+    }
+
+    await saveChatSummary(
+      userId,
+      summary,
+      messages.length
+    );
+
+  } catch (err) {
+
+    console.error(
+      "SUMMARY ERROR:",
+      err
+    );
+
+  }
+}
 
     setCache(
       cacheKey,
