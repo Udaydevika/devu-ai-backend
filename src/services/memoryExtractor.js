@@ -25,9 +25,10 @@ export async function extractAndStoreMemory({
     // 🤖 AI CALL
     // ===============================
     const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      temperature: 0,
-      messages: [
+  model: "openai/gpt-4o-mini",
+  temperature: 0,
+  max_tokens: 2048,
+  messages: [
         {
           role: "system",
           content: `
