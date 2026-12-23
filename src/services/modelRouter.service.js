@@ -154,7 +154,7 @@ export function selectModel({
   ) {
     return {
       provider: "groq",
-      model: "llama-3.1-8b-instant",
+      model: "openai/gpt-oss-20b",
       confidence: 0.94,
       reason: "Fast response",
     };
@@ -168,7 +168,7 @@ export function selectModel({
 
     return {
       provider: "groq",
-      model: "llama-3.1-8b-instant",
+      model: "openai/gpt-oss-20b",
       confidence: 0.95,
       reason: "Fast simple chat",
     };

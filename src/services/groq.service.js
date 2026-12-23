@@ -1,190 +1,73 @@
+
 import Groq from "groq-sdk";
 
-/**
- * ==========================================
- * 🚀 DEVU AI FINAL GROQ SERVICE
- * ==========================================
- * Features:
- * ✅ Ultra fast streaming
- * ✅ Stable production parser
- * ✅ Empty response protection
- * ✅ Timeout safety
- * ✅ Token-safe streaming
- * ✅ Render safe
- * ==========================================
- */
+const DEFAULT_GROQ_MODEL =
+  process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 
 export async function streamGroq(
-  messages = []
+  messages = [],
+  model = DEFAULT_GROQ_MODEL
 ) {
-
-  // ======================================
-  // 🔐 API KEY
-  // ======================================
-
-  if (
-    !process.env.GROQ_API_KEY
-  ) {
-
-    throw new Error(
-      "GROQ_API_KEY missing"
-    );
+  if (!process.env.GROQ_API_KEY) {
+    throw new Error("GROQ_API_KEY missing");
   }
 
-  // ======================================
-  // 🚀 INIT GROQ
-  // ======================================
+  if (!Array.isArray(messages)) {
+    throw new Error("Messages must be an array");
+  }
 
   const groq = new Groq({
-
-    apiKey:
-      process.env.GROQ_API_KEY,
+    apiKey: process.env.GROQ_API_KEY,
+    timeout: 30000,
+    maxRetries: 1,
   });
 
-  // ======================================
-  // 💬 CLEAN MESSAGES
-  // ======================================
-
   const formattedMessages = [
-
     {
       role: "system",
-
       content:
-`You are DevU AI.
-
-Be:
-- smart
-- fast
-- clear
-- helpful
-- human-like`,
+        "You are DevU AI. Be smart, fast, clear, helpful, and human-like. Give direct answers and avoid unnecessary repetition.",
     },
-
     ...messages
-
       .filter(
         (m) =>
-          m?.role &&
-          m?.content
+          ["system", "user", "assistant"].includes(m?.role) &&
+          typeof m?.content === "string" &&
+          m.content.trim().length > 0
       )
-
       .map((m) => ({
-
         role: m.role,
-
-        content:
-          String(
-            m.content
-          ),
+        content: m.content,
       })),
   ];
 
-  // ======================================
-  // 🚀 CREATE STREAM
-  // ======================================
-
-  const stream =
-    await groq.chat.completions.create({
-
-      model:
-        "llama-3.1-8b-instant",
-
-      messages:
-        formattedMessages,
-
-      stream: true,
-
-      temperature: 0.7,
-
-      max_completion_tokens: 1024,
-    });
-
-  // ======================================
-  // 🔥 TOKEN STREAMER
-  // ======================================
+  const stream = await groq.chat.completions.create({
+    model,
+    messages: formattedMessages,
+    stream: true,
+    temperature: 0.7,
+    max_completion_tokens: 1024,
+  });
 
   async function* streamTokens() {
-
     let hasToken = false;
 
-    try {
+    for await (const chunk of stream) {
+      const token = chunk?.choices?.[0]?.delta?.content;
 
-      for await (
-        const chunk of stream
-      ) {
-
-        console.log(
-"🔥 GROQ CHUNK:",
-JSON.stringify(chunk)
-);
-
-        const token =
-
-          chunk
-            ?.choices?.[0]
-            ?.delta
-            ?.content;
-
-        // ======================================
-        // VALID TOKEN
-        // ======================================
-
-        if (
-
-typeof token === "string" &&
-
-token.trim().length > 0
-
-) {
-
-  console.log(
-    "🔥 TOKEN:",
-    token
-  );
-
-  hasToken = true;
-
-  yield token;
-}
+      if (typeof token === "string" && token.length > 0) {
+        hasToken = true;
+        yield token;
       }
+    }
 
-      // ======================================
-      // EMPTY RESPONSE
-      // ======================================
-
-      if (!hasToken) {
-
-        console.log(
-          "❌ GROQ EMPTY RESPONSE"
-        );
-
-        yield
-"⚠️ Groq returned empty response.";
-      }
-
-    } catch (err) {
-
-      console.error(
-        "❌ GROQ STREAM ERROR:",
-        err.message
-      );
-
-      yield
-"⚠️ Groq stream failed.";
+    if (!hasToken) {
+      throw new Error("Groq returned an empty response");
     }
   }
 
-  // ======================================
-  // ✅ FINAL RETURN
-  // ======================================
-
   return {
-
-    stream:
-      streamTokens(),
-
-    usedModel:
-      "llama-3.1-8b-instant",
+    stream: streamTokens(),
+    usedModel: model,
   };
 }
