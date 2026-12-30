@@ -1,4 +1,3 @@
-// src/ai/tools/audio.tool.js
 
 import fs from "fs";
 import path from "path";
@@ -6,110 +5,49 @@ import os from "os";
 import FormData from "form-data";
 import fetch from "node-fetch";
 
-
-/**
- * ==========================================
- * 🔥 DevU AI FINAL AUDIO TOOL
- *
- * Features:
- * ✅ Audio upload
- * ✅ Permanent save
- * ✅ Groq Whisper transcription
- * ✅ Transcript support
- * ✅ Flutter audio player compatible
- * ✅ Structured return format
- * ==========================================
- */
-
-export async function handleAudio(
-  file,
-  userPrompt = ""
-) {
+export async function handleAudio(file, userPrompt = "") {
   let tempPath = "";
 
   try {
-    // ======================================
-    // VALIDATE
-    // ======================================
     if (!file?.buffer && !file?.path) {
-      return {
-        type: "text",
-        text: "⚠️ No audio file found.",
-      };
+      throw new Error("No audio file found.");
     }
 
-    const apiKey =
-      process.env.GROQ_API_KEY;
+    const apiKey = process.env.GROQ_API_KEY;
 
     const name =
-      file.name ||
       file.originalname ||
+      file.name ||
       "voice_note.mp3";
 
-    const ext =
-      path.extname(name) || ".mp3";
+    const ext = path.extname(name) || ".mp3";
 
-    // ======================================
-    // TEMP FILE (FOR WHISPER API)
-    // ======================================
+    let audioBuffer = file.buffer || null;
+
+    if (!audioBuffer && file.path && fs.existsSync(file.path)) {
+      audioBuffer = fs.readFileSync(file.path);
+    }
+
+    if (!audioBuffer?.length) {
+      throw new Error("Invalid audio buffer.");
+    }
+
+    console.log("🎧 AUDIO RECEIVED:", {
+      name,
+      size: audioBuffer.length,
+      mime: file.mimetype,
+    });
+
+    // Save temporary file for Whisper
     tempPath = path.join(
       os.tmpdir(),
       `devu_${Date.now()}${ext}`
     );
 
-    let audioBuffer = null;
+    fs.writeFileSync(tempPath, audioBuffer);
 
-if (file.buffer) {
-
-  audioBuffer = file.buffer;
-
-} else if (
-  file.path &&
-  fs.existsSync(file.path)
-) {
-
-  audioBuffer =
-    fs.readFileSync(file.path);
-}
-
-if (
-  !audioBuffer ||
-  audioBuffer.length === 0
-) {
-
-  throw new Error(
-    "Invalid audio buffer"
-  );
-}
-
-console.log(
-  "🎧 AUDIO SIZE:",
-  audioBuffer.length
-);
-
-console.log(
-  "🎧 AUDIO FILE:",
-  name
-);
-
-fs.writeFileSync(
-  tempPath,
-  audioBuffer
-);
-
-console.log(
-  "🎧 AUDIO RECEIVED:",
-  {
-    name,
-    size: audioBuffer.length,
-  }
-);
-
-    // ======================================
-    // SAVE PUBLIC AUDIO
-    // ======================================
-    const fileName =
-      `audio_${Date.now()}${ext}`;
+    // Save permanent audio
+    const fileName = `audio_${Date.now()}${ext}`;
 
     const dir = path.join(
       process.cwd(),
@@ -117,210 +55,142 @@ console.log(
       "generated"
     );
 
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, {
-        recursive: true,
-      });
-    }
+    fs.mkdirSync(dir, { recursive: true });
 
-    const finalPath = path.join(
-      dir,
-      fileName
-    );
+    const finalPath = path.join(dir, fileName);
 
-    
-fs.writeFileSync(
-  finalPath,
-  audioBuffer
-);
+    fs.writeFileSync(finalPath, audioBuffer);
 
-console.log(
-  "✅ AUDIO SAVED:",
-  finalPath
-);
+    const base = (
+      process.env.PUBLIC_URL ||
+      "https://devu-ai.onrender.com"
+    ).replace(/\/+$/, "");
 
-console.log(
-  "✅ EXISTS:",
-  fs.existsSync(finalPath)
-);
+    const fileUrl = `${base}/generated/${fileName}`;
 
-console.log(
-  "📂 GENERATED DIR:",
-  dir
-);
+    console.log("✅ AUDIO SAVED:", fileUrl);
 
-
-const base =
-
-  process.env.PUBLIC_URL ||
-
-  "https://devu-ai.onrender.com";
-
-const fileUrl =
-  `${base}/generated/${fileName}`;
-
-
-    // ======================================
-    // NO API KEY → STILL RETURN AUDIO
-    // ======================================
+    // Audio can still be played if transcription is unavailable
     if (!apiKey) {
+      console.warn("⚠️ GROQ_API_KEY missing.");
+
       return {
         type: "audio",
         url: fileUrl,
         transcript: "",
+        text: "Audio uploaded successfully. Transcription is unavailable.",
       };
     }
 
-    // ======================================
-    // GROQ WHISPER TRANSCRIPTION
-    // ======================================
+    // Groq Whisper transcription
     const form = new FormData();
 
     form.append(
       "file",
-      fs.createReadStream(tempPath)
-    );
-
-    form.append(
-      "model",
-      "whisper-large-v3"
-    );
-
-    console.log(
-  "🚀 STARTING WHISPER"
-);
-
-    const res = await fetch(
-      "https://api.groq.com/openai/v1/audio/transcriptions",
+      fs.createReadStream(tempPath),
       {
-        method: "POST",
-        headers: {
-          Authorization:
-            `Bearer ${apiKey}`,
-        },
-        body: form,
+        filename: name,
+        contentType: file.mimetype || "application/octet-stream",
       }
     );
 
-    if (!res.ok) {
+    form.append("model", "whisper-large-v3");
+
+    form.append("response_format", "json");
+
+    console.log("🚀 STARTING WHISPER");
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 90000);
+
+    let response;
+
+    try {
+      response = await fetch(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            ...form.getHeaders(),
+          },
+          body: form,
+          signal: controller.signal,
+        }
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+
       throw new Error(
-        await res.text()
+        `Groq Whisper HTTP ${response.status}: ${errorBody.slice(0, 500)}`
       );
     }
 
-    const data =
-      await res.json();
+    const data = await response.json();
 
-    let text =
-      data?.text?.trim() || "";
+    let transcript = String(data?.text || "")
+      .replace(/\uFFFD/g, "")
+      .trim();
 
-        console.log(
-  "📝 TRANSCRIPT:",
-  text.substring(0, 200)
-);
+    if (!transcript) {
+      throw new Error("Whisper returned an empty transcript.");
+    }
 
-     let finalText = text;
-
-const promptMode =
-String(userPrompt || "")
-.toLowerCase()
-.trim();
-
-if (
-
-promptMode.includes("summary") ||
-
-promptMode.includes("summarize")
-
-){
-
-finalText =
-text.length > 2000
-
-? text.slice(0,2000)
-
-: text;
-
-}
-
-      // ======================================
-// UTF-8 CLEANUP
-// ======================================
-
-text = Buffer.from(
-  text,
-  "utf8"
-).toString("utf8");
-
-// remove broken chars
-text = text.replace(
-  /�/g,
-  ""
-);
-
-    // ======================================
-    // SMART PROMPT MODES
-    // ======================================
-    if (
-
-promptMode.includes("summary") ||
-
-promptMode.includes("summarize")
-
-) {
-
-finalText =
-finalText.length > 2000
-
-? finalText.slice(0,2000)
-+ "\n\n...[truncated]"
-
-: finalText;
-
-}
-    // ======================================
-// FINAL STRUCTURED RESPONSE
-// ======================================
-
-console.log(
-  "✅ AUDIO SUCCESS:",
-  fileUrl
-);
-
-return {
-  type: "audio",
-
-  url: fileUrl,
-
-  transcript: text,
-
-  text: finalText,
-};
-
-  } catch (err) {
-    console.error(
-      "❌ Audio Tool Error:",
-      err.message
+    console.log(
+      "📝 TRANSCRIPT:",
+      transcript.substring(0, 200)
     );
 
+    const promptMode = String(userPrompt || "")
+      .toLowerCase()
+      .trim();
+
+    let finalText = transcript;
+
+    if (
+      promptMode.includes("summary") ||
+      promptMode.includes("summarize")
+    ) {
+      if (transcript.length > 2000) {
+        finalText =
+          transcript.slice(0, 2000) +
+          "\n\n...[truncated]";
+      }
+    }
+
+    console.log("✅ AUDIO TRANSCRIPTION SUCCESS");
+
     return {
-  type: "audio",
-  text: "⚠️ Audio processing failed.",
-  transcript: "",
-  url: null,
-};
+      type: "audio",
+      url: fileUrl,
+      transcript,
+      text: finalText,
+    };
+
+  } catch (err) {
+    console.error("❌ AUDIO TOOL ERROR:", err.message);
+
+    return {
+      type: "text",
+      text: `⚠️ Audio processing failed: ${err.name === "AbortError" ? "Transcription timed out." : err.message}`,
+      transcript: "",
+      url: null,
+    };
 
   } finally {
-    // ======================================
-    // CLEAN TEMP FILE
-    // ======================================
     try {
-      if (
-        tempPath &&
-        fs.existsSync(tempPath)
-      ) {
+      if (tempPath && fs.existsSync(tempPath)) {
         fs.unlinkSync(tempPath);
       }
-    } catch (_) {}
+    } catch (err) {
+      console.error("TEMP FILE CLEANUP ERROR:", err.message);
+    }
   }
 }

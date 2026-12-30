@@ -1,15 +1,7 @@
+
 import fetch from "node-fetch";
 
-/**
- * ==========================================
- * 🔥 DevU AI Gemini Text + Vision Service
- * Supports:
- * ✅ Normal chat
- * ✅ Camera / Photos
- * ✅ Image understanding
- * ✅ Fast token streaming
- * ==========================================
- */
+const GEMINI_MODEL = "gemini-2.5-flash";
 
 export async function streamGemini(
   messages = [],
@@ -22,236 +14,162 @@ export async function streamGemini(
     throw new Error("GEMINI_API_KEY missing");
   }
 
+  if (!Array.isArray(messages)) {
+    throw new Error("Messages must be an array");
+  }
+
   const url =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=" +
-    apiKey;
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
 
-  let contents = [];
+  let systemText = "";
 
-  // ==========================================
-  // 🧠 NORMAL CHAT MODE
-  // ==========================================
-  if (
-  !imageBuffer ||
-  !Buffer.isBuffer(imageBuffer) ||
-  imageBuffer.length === 0
-) {
-    contents = messages.map((m) => {
-      let text = "";
+  const contents = messages
+    .filter((m) => ["user", "assistant", "system"].includes(m?.role))
+    .map((m) => {
+      const role = m.role === "assistant" ? "model" : "user";
 
-      if (Array.isArray(m.content)) {
-        text = m.content
+      let content = m.content;
+
+      if (Array.isArray(content)) {
+        content = content
           .filter((p) => p.type === "text")
           .map((p) => p.text || "")
           .join(" ");
-      } else {
-        text = String(m.content || "");
+      }
+
+      content = String(content || "").trim();
+
+      if (m.role === "system") {
+        systemText += content + "\n";
+        return null;
       }
 
       return {
-        role:
-          m.role === "assistant"
-            ? "model"
-            : "user",
-        parts: [
-          {
-            text:
-              text.trim() ||
-              "Hello",
-          },
-        ],
+        role,
+        parts: [{ text: content || "Hello" }],
       };
+    })
+    .filter(Boolean);
+
+  if (contents.length === 0) {
+    contents.push({
+      role: "user",
+      parts: [{ text: "Hello" }],
     });
   }
 
-  // ==========================================
-  // 🖼️ CAMERA / PHOTO MODE
-  // ==========================================
-  else {
-    let prompt =
-      "Explain this image clearly.";
+  // Attach the uploaded image to the latest user message.
+  if (Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0) {
+    const lastUser = [...contents]
+      .reverse()
+      .find((item) => item.role === "user");
 
-    const last =
-      messages[
-        messages.length - 1
-      ]?.content;
-
-    if (Array.isArray(last)) {
-      prompt = last
-        .filter(
-          (p) =>
-            p.type ===
-            "text"
-        )
-        .map(
-          (p) =>
-            p.text || ""
-        )
-        .join(" ")
-        .trim();
-    } else if (last) {
-      prompt = String(
-        last
-      ).trim();
+    if (!lastUser) {
+      throw new Error("No user message available for image");
     }
 
-    if (!prompt) {
-      prompt =
-        "Explain this image clearly.";
-    }
-
-    contents = [
-      {
-        role: "user",
-        parts: [
-          {
-            text: prompt,
-          },
-          {
-           inlineData: {
-
-mimeType: mimeType,
-
-data:
-imageBuffer.toString(
-"base64"
-),
-
-},
-          },
-        ],
+    lastUser.parts.push({
+      inlineData: {
+        mimeType,
+        data: imageBuffer.toString("base64"),
       },
-    ];
+    });
   }
 
-  // ==========================================
-// 🚀 GEMINI REQUEST
-// ==========================================
+  const controller = new AbortController();
 
-const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, 90000);
 
-const timeout = setTimeout(
-  () => controller.abort(),
-  120000
-);
-
-try {
-
-  let res;
-
-  for (let i = 0; i < 3; i++) {
-
-    res = await fetch(url, {
+  try {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
       signal: controller.signal,
       body: JSON.stringify({
+        ...(systemText.trim()
+          ? {
+              systemInstruction: {
+                parts: [{ text: systemText.trim() }],
+              },
+            }
+          : {}),
         contents,
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 4096,
+          maxOutputTokens: 2048,
           topP: 0.95,
         },
       }),
     });
 
-    if (res.ok) {
-      break;
+    const rawText = await response.text();
+
+    if (!response.ok) {
+      console.error(
+        "[GEMINI API ERROR]",
+        response.status,
+        rawText.slice(0, 1500)
+      );
+
+      throw new Error(`Gemini HTTP ${response.status}`);
+    }
+
+    let data;
+
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error("Gemini returned invalid JSON");
+    }
+
+    // IMPORTANT: Collect text from ALL returned chunks.
+    const responses = Array.isArray(data) ? data : [data];
+
+    const output = responses
+      .flatMap((item) =>
+        item?.candidates?.[0]?.content?.parts || []
+      )
+      .map((part) => part?.text || "")
+      .join("")
+      .trim();
+
+    if (!output) {
+      console.error(
+        "[GEMINI EMPTY RESPONSE]",
+        JSON.stringify(data).slice(0, 1500)
+      );
+
+      throw new Error("Gemini returned empty response");
     }
 
     console.log(
-      `🔄 Gemini Retry ${i + 1}/3`
+      "[GEMINI SUCCESS]",
+      "Image:",
+      Boolean(imageBuffer),
+      "Characters:",
+      output.length
     );
 
-    await new Promise(
-      (r) => setTimeout(r, 3000)
-    );
-  }
-
-  const rawText = await res.text();
-  
- if (!res.ok) {
-
-  console.error(
-    "❌ GEMINI API ERROR:",
-    rawText
-  );
-
-  throw new Error(
-    "Gemini API failed"
-  );
-}
-  const data = JSON.parse(rawText);
-
-const first =
-  Array.isArray(data)
-    ? data[0]
-    : data;
-
-const candidate =
-  first?.candidates?.[0];
-
-  let text = "";
-
-  if (
-    candidate?.content?.parts &&
-    Array.isArray(
-      candidate.content.parts
-    )
-  ) {
-    text = candidate.content.parts
-      .map((p) => p?.text || "")
-      .join(" ")
-      .trim();
-  }
-
-  if (!text) {
-    text =
-      candidate?.output_text ||
-      data?.text ||
-      "";
-  }
-
-  if (!text) {
-    text =
-      "⚠️ Gemini returned empty response.";
-  }
-
-  async function* streamTokens() {
-
-    const chunks =
-      text.match(/.{1,35}/g) || [];
-
-    for (const chunk of chunks) {
-
-      yield chunk;
-
-      await new Promise(
-        (r) => setTimeout(r, 12)
-      );
+    async function* streamTokens() {
+      // Deliver the complete answer in manageable pieces.
+      for (let i = 0; i < output.length; i += 35) {
+        yield output.slice(i, i + 35);
+      }
     }
+
+    return {
+      stream: streamTokens(),
+      text: output,
+      usedModel: GEMINI_MODEL,
+    };
+  } catch (err) {
+    console.error("[GEMINI ERROR]", err.message);
+    throw err;
+  } finally {
+    clearTimeout(timeout);
   }
-
-  return {
-    stream: streamTokens(),
-    text,
-    usedModel: "gemini-2.5-flash",
-  };
-
-} catch (err) {
-
-  console.error(
-    "❌ GEMINI CRASH:",
-    err.message
-  );
-
-  throw err;
-
-} finally {
-
-  clearTimeout(timeout);
-
-}
 }

@@ -935,22 +935,30 @@ console.log("✅ AUDIO RESULT:", out);
     // SUCCESS
     // =========================
 
-    send(
+if (!out || out.type === "text" || !out.url) {
+  send(
+    res,
+    "text",
+    out?.text || "⚠️ Audio processing failed."
+  );
+
+  return done(res, ping);
+}
+
+send(
   res,
   "audio",
   {
-    mediaUrl: out?.url || "",
-    audioUrl: out?.url || "",
-    url: out?.url || "",
-    transcript: out?.transcript || "",
-    text: out?.text || out?.transcript || ""
+    mediaUrl: out.url,
+    audioUrl: out.url,
+    url: out.url,
+    transcript: out.transcript || "",
+    text: out.text || out.transcript || "Audio uploaded successfully."
   }
 );
 
-    return done(
-      res,
-      ping
-    );
+return done(res, ping);
+
 
   } catch (err) {
 
@@ -1394,8 +1402,9 @@ aiResult?.usedModel ||
 
 
       let hasResponse = false;
-
 let chunk = "";
+let fullResponse = "";
+let streamCompleted = false;
 
       if (!stream) {
 
@@ -1533,6 +1542,9 @@ continue;
 
 hasResponse = true;
 
+// Keep the complete response for chat summary
+fullResponse += token;
+
 chunk += token;
 
 if (
@@ -1565,6 +1577,8 @@ chunk
 }
 
 } catch (streamErr) {
+
+  streamCompleted = true;
 
 console.error(
 "STREAM ITERATION ERROR:",
@@ -1602,6 +1616,9 @@ console.log(
 );
 
 if (
+  streamCompleted &&
+  hasResponse &&
+  fullResponse.trim() &&
   userId &&
   !isTemporaryChat &&
   messages.length >= 30
